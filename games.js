@@ -36,10 +36,13 @@
     return `<div class="card"><div class="meta"><span>Round ${i + 1} / ${ROUNDS}</span><span id="secs">${SECS}s</span></div><div class="timer"><i id="tbar"></i></div>
     <div class="q">${q.q}</div><div class="opts" id="op">${q.opts.map(o => `<button>${o}</button>`).join('')}</div><div class="fb" id="fb"></div></div>`;
   }
+  // cutTimer(ms) gives the player at most ms more (used once the other player has answered)
+  let cutTimer = () => { };
   function runTimer(onEnd) {
-    const t0 = Date.now();
+    const t0 = Date.now(); let limit = SECS * 1000;
+    cutTimer = ms => { limit = Math.min(limit, Date.now() - t0 + ms) };
     const tick = () => {
-      const left = Math.max(0, SECS * 1000 - (Date.now() - t0));
+      const left = Math.max(0, limit - (Date.now() - t0));
       const bar = $('#tbar'), sc = $('#secs'); if (!bar) return;
       bar.style.width = (100 * left / (SECS * 1000)) + '%'; sc.textContent = Math.ceil(left / 1000) + 's';
       if (left <= 0) return onEnd(); later(tick, 200);
@@ -72,24 +75,28 @@
       setScores(me, bot);
       const botMs = (L.min + Math.random() * (L.max - L.min)) * 1000, botOk = Math.random() < L.acc;
       let myDone = false, botDone = false, myMs = 0, myOk = false;
-      later(() => { botDone = true; $('#pThem') && $('#pThem').classList.add('done'); finish() }, botMs);
+      let botMs2 = botMs;
+      const botGo = () => { if (botDone) return; botDone = true; $('#pThem') && $('#pThem').classList.add('done'); finish() };
+      later(botGo, botMs);
       const t0 = runTimer(() => { if (!myDone) { myDone = true; myMs = SECS * 1000 } botDone = true; finish() });
       $('#op').onclick = e => {
         const b = e.target.closest('button'); if (!b || myDone) return; myDone = true; myMs = Date.now() - t0;
         myOk = b.innerHTML === $('#op').children[q.opts.indexOf(q.right)].innerHTML;
         b.classList.add(myOk ? 'ok' : 'no'); $('#pMe').classList.add('done');
-        $('#fb').textContent = botDone ? '' : 'Waiting for Kofi…'; finish();
+        // don't keep the player waiting: Kofi answers within a second
+        if (!botDone) { const left = Math.min(botMs - myMs, 900 + Math.random() * 600); botMs2 = myMs + Math.max(0, left); later(botGo, Math.max(0, left)) }
+        finish();
       };
       let ended = false;
       function finish() {
         if (ended || !myDone || !botDone) return; ended = true;
         timers.forEach(clearTimeout); timers = [];
-        const gm = points(myOk, myMs), gb = points(botOk, Math.min(botMs, SECS * 1000));
+        const gm = points(myOk, myMs), gb = points(botOk, Math.min(botMs2, SECS * 1000));
         me += gm; bot += gb; if (myOk) right++;
         $('#op').children[q.opts.indexOf(q.right)].classList.add('ok');
         setScores(me, bot);
         $('#fb').textContent = `${myOk ? `✔ +${gm}` : '✘ +0'} for you · Kofi ${botOk ? `got it +${gb}` : 'missed it'}`;
-        later(() => { i++; draw() }, 1800);
+        later(() => { i++; draw() }, 1200);
       }
     };
     function cpuEnd() {
@@ -188,17 +195,17 @@
         send('answer', { i, pts, ok }); gotAnswer(S.user.id, { i, pts, ok });
         $('#fb').textContent = (ok ? `✔ +${pts}` : '✘ +0') + (st.ans[i][them.id] ? '' : ` · waiting for ${them.name}…`);
       }
-      if (host) later(() => { if (st.i === i) nextRound() }, (SECS + 4) * 1000); // safety net if an answer is lost
+      if (host) later(() => { if (st.i === i) nextRound() }, (SECS + 3) * 1000); // safety net if an answer is lost
     }
     function gotAnswer(who, p) {
       st.ans[p.i] = st.ans[p.i] || {}; if (st.ans[p.i][who]) return; st.ans[p.i][who] = p;
       if (who === S.user.id) st.me += p.pts; else st.them += p.pts;
       if (p.i === st.i) {
         setScores(st.me, st.them);
-        if (who !== S.user.id && $('#pThem')) $('#pThem').classList.add('done');
+        if (who !== S.user.id && $('#pThem')) { $('#pThem').classList.add('done'); if (!st.ans[p.i][S.user.id]) { cutTimer(5000); const f = $('#fb'); if (f) f.textContent = `${them.name} has answered. 5 seconds left!` } }
         if (who === S.user.id && $('#pMe')) $('#pMe').classList.add('done');
         const both = st.ans[p.i][S.user.id] && st.ans[p.i][them.id];
-        if (both) { const f = $('#fb'); if (f) f.textContent = `You +${st.ans[p.i][S.user.id].pts} · ${them.name} ${st.ans[p.i][them.id].ok ? '+' + st.ans[p.i][them.id].pts : 'missed'}`; if (host) later(() => { if (st.i === p.i) nextRound() }, 1800) }
+        if (both) { const f = $('#fb'); if (f) f.textContent = `You +${st.ans[p.i][S.user.id].pts} · ${them.name} ${st.ans[p.i][them.id].ok ? '+' + st.ans[p.i][them.id].pts : 'missed'}`; if (host) later(() => { if (st.i === p.i) nextRound() }, 1000) }
       }
     }
     function endDuel(note) {
