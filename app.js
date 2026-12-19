@@ -51,10 +51,12 @@ async function loadAll() {
   const uid = S.user.id;
   const [p, ppl, subs] = await Promise.all([
     sb.from('profiles').select('*').eq('id', uid).single(),
-    sb.from('profiles').select('id,display_name,class_level,role,avatar'),
+    sb.from('profiles').select('id,display_name,class_level,role,avatar,daily_target'),
     sb.from('subjects').select('id,title,class_level,term,sort_order,data,updated_at').order('sort_order')
   ]);
   if (p.error) throw p.error;
+  const rep = await sb.from('report_scores').select('*');
+  S.reports = rep.data || [];
   S.profile = p.data; S.people = ppl.data || [];
   const rows = subs.data || [];
   let n = 0; const prog = () => { const el = $('.loading'); if (el) el.textContent = `Loading your subjects… ${n}/${rows.length}` };
@@ -92,11 +94,26 @@ function weakTopic(subj, st) {
   for (const [k, [r, n]] of Object.entries(st.topics)) { if (n >= 2 && subj.topics[k] && (!worst || r / n < worst.acc)) worst = { k, acc: r / n } }
   return worst && worst.acc < 0.8 ? worst : null;
 }
+// A topic is mastered after 100% in two topic quizzes in a row.
+function topicState(userId, subj) {
+  const out = {};
+  for (const k of Object.keys(subj.topics)) {
+    if (k === 'all') continue;
+    const qs = S.attempts.filter(a => a.user_id === userId && a.subject_id === subj.id && a.activity === 'quiz' && a.topic === k && a.total > 0);
+    const full = qs.slice(0, 2).filter(a => Number(a.score) === Number(a.total)).length;
+    out[k] = { tries: qs.length, mastered: full === 2, last: qs[0] ? Number(qs[0].score) / Number(qs[0].total) : null };
+  }
+  return out;
+}
+window.topicState = topicState;
+function reportFor(userId, subjectId) { return (S.reports || []).find(r => r.user_id === userId && r.subject_id === subjectId) }
+window.reportFor = reportFor;
 function recommend(userId) {
-  const subs = mySubjects();
+  const subs = S.subjects.filter(s => s.class_level === (S.people.find(p => p.id === userId) || S.profile).class_level);
   if (!subs.length) return null;
   const scored = subs.map(s => {
-    const st = stats(userId, s.id);
+    const st = stats(userId, s.id), rp = reportFor(userId, s.id), ts = topicState(userId, s);
+    const keys = Object.keys(ts), done = keys.filter(k => ts[k].mastered).length;
     let score, why;
     if (st.count === 0) { score = 2; why = `You haven't tried ${s.title} yet. Let's start!` }
     else {
@@ -106,11 +123,27 @@ function recommend(userId) {
       else if (st.days >= 3) why = `It's been ${st.days} days since you practised ${s.title}.`;
       else why = `${s.title} is at ${Math.round(m * 100)}%. A little more makes it perfect.`;
     }
+    let timed = false;
+    if (rp) {
+      score += (100 - Number(rp.total)) / 30;  // the lower the report score, the more often it comes up
+      if (keys.length && done === keys.length) score -= 0.5;
+      why = `Report card: ${Number(rp.total)}% in ${s.title}. Target: 100%! ` + (st.count ? why.replace(/^You haven't.*$/, '') : '');
+      if (Number(rp.class_score) - Number(rp.exam_score) >= 5 && (s.paper.A.length + s.paper.TF.length)) { timed = true; why += ' Your exam mark was lower than your classwork, so try a timed paper.' }
+    }
     const wt = weakTopic(s, st);
+    const next = keys.find(k => !ts[k].mastered && ts[k].tries) || keys.find(k => !ts[k].mastered);
     if (wt) why += ` Focus on: ${s.topics[wt.k]}.`;
-    return { s, score, why, wt };
+    else if (!timed && next && st.count) why += ` Next topic to master: ${s.topics[next]}.`;
+    return { s, score, why, wt, timed, topic: wt ? wt.k : (st.count ? next : null) };
   }).sort((a, b) => b.score - a.score);
   return scored[0];
+}
+function todayCount(userId) { const t = new Date().toDateString(); return S.attempts.filter(a => a.user_id === userId && new Date(a.created_at).toDateString() === t && a.activity !== 'cards').length }
+function streak(userId) {
+  const days = new Set(S.attempts.filter(a => a.user_id === userId).map(a => new Date(a.created_at).toDateString()));
+  let n = 0; const d = new Date(); if (!days.has(d.toDateString())) d.setDate(d.getDate() - 1);
+  while (days.has(d.toDateString())) { n++; d.setDate(d.getDate() - 1) }
+  return n;
 }
 function mySubjects() { return S.subjects.filter(s => s.class_level === S.profile.class_level) }
 window.mySubjects = mySubjects;
@@ -129,20 +162,20 @@ function home() {
   if (S.profile.role === 'parent') return parentView();
   const rec = recommend(S.user.id);
   const subs = mySubjects();
-  const today = S.attempts.filter(a => a.user_id === S.user.id && new Date(a.created_at).toDateString() === new Date().toDateString()).length;
+  const today = todayCount(S.user.id), goal = S.profile.daily_target || 1, stk = streak(S.user.id);
   app.innerHTML = `
   <h1>Hello, ${esc(S.profile.display_name)}!</h1>
-  <p class="muted">${today ? `You've done ${today} activit${today > 1 ? 'ies' : 'y'} today. Keep going!` : 'Ready to learn something today?'}</p>
+  <div class="goal"><div><b>Today's goal:</b> ${Math.min(today, goal)} of ${goal} done ${today >= goal ? '✅' : ''}</div><div class="bar"><i style="width:${Math.min(100, Math.round(100 * today / goal))}%"></i></div><div class="small muted">${stk ? `🔥 ${stk}-day streak` : 'Start a streak today!'} · A topic gets a ⭐ when you score 100% twice in a row.</div></div>
   ${rec ? `<section class="pick"><span class="lab">Today's pick for you</span><h2>${esc(rec.s.title)}</h2><p style="margin:0">${esc(rec.why)}</p>
-    <button class="btn" id="goPick">Start ${rec.wt ? 'quiz' : 'now'}</button></section>` : ''}
+    <button class="btn" id="goPick">${rec.timed ? 'Start a timed paper' : rec.topic ? 'Start quiz' : 'Start now'}</button></section>` : ''}
   <h2>My subjects</h2>
-  ${subs.length ? `<div class="grid" id="subs">${subs.map(s => { const st = stats(S.user.id, s.id); const m = st.mastery; return `<button class="subj" data-id="${esc(s.id)}"><b>${esc(s.title)}</b><span class="muted small">${esc(s.term)} · ${st.count ? `${Math.round(m * 100)}% recently` : 'Not started'}</span><div class="bar"><i class="${barClass(m)}" style="width:${m == null ? 0 : Math.round(m * 100)}%"></i></div></button>` }).join('')}</div>` : '<p class="muted">No subjects yet. Ask your parent to add some.</p>'}
+  ${subs.length ? `<div class="grid" id="subs">${subs.map(s => { const st = stats(S.user.id, s.id); const m = st.mastery; const ts = topicState(S.user.id, s), tk = Object.keys(ts), ms = tk.filter(k => ts[k].mastered).length; return `<button class="subj" data-id="${esc(s.id)}"><b>${esc(s.title)}</b><span class="muted small">${st.count ? `${Math.round(m * 100)}% recently` : 'Not started'}${tk.length ? ` · ⭐ ${ms}/${tk.length} topics` : ''}</span><div class="bar"><i class="${barClass(m)}" style="width:${m == null ? 0 : Math.round(m * 100)}%"></i></div></button>` }).join('')}</div>` : '<p class="muted">No subjects yet. Ask your parent to add some.</p>'}
   <h2 style="margin-top:22px">Games</h2>
   <div class="games">
     <button class="game" id="gCpu"><b>Quiz race</b><span>Beat Kofi the Robot. Fastest right answer wins.</span></button>
     <button class="game duel" id="gDuel"><b>Challenge a friend</b><span id="onlineTxt">Play head-to-head, phone vs phone.</span></button>
   </div>`;
-  if (rec) $('#goPick').onclick = () => openSubject(rec.s.id, rec.wt ? 'quiz' : null, rec.wt ? rec.wt.k : null);
+  if (rec) $('#goPick').onclick = () => rec.timed ? openSubject(rec.s.id, 'paper') : openSubject(rec.s.id, rec.topic ? 'quiz' : null, rec.topic || null);
   const sg = $('#subs'); if (sg) sg.onclick = e => { const b = e.target.closest('.subj'); if (b) openSubject(b.dataset.id) };
   $('#gCpu').onclick = () => window.cpuSetup();
   $('#gDuel').onclick = () => window.duelLobby();
@@ -156,7 +189,7 @@ function openSubject(id, tab, topic) {
   app.onclick = null;
   const s = S.subjects.find(x => x.id === id); if (!s) return home();
   const st = stats(S.user.id, s.id);
-  const avail = TABS.filter(([k]) => k === 'notes' ? s.notes : k === 'cards' ? s.cards.length : k === 'quiz' ? s.quiz.length : k === 'sort' ? Object.keys(s.sort).length : (s.paper.A.length + s.paper.TF.length));
+  const avail = TABS.filter(([k]) => k === 'notes' ? s.notes : k === 'cards' ? s.cards.length : k === 'quiz' ? s.quiz.length : k === 'sort' ? Object.keys(s.sort).length : (s.paper.A.length + s.paper.TF.length + s.paper.F.length + s.paper.D.length));
   tab = tab || (st.count ? 'quiz' : 'notes');
   app.innerHTML = `<button class="btn ghost" id="back">⬅ My subjects</button><h1>${esc(s.title)}</h1>
   <nav class="tabs" id="tabs">${avail.map(([k, n]) => `<button data-k="${k}" class="${k === tab ? 'on' : ''}">${n}</button>`).join('')}</nav><div id="pane"></div>`;
@@ -204,9 +237,10 @@ function quizView(s, p, topic) {
   let tk = topic && topicKeys.includes(topic) ? topic : null;
   const label = k => s.topics[k] || 'Mix of everything';
   const weak = k => { const t = st.topics[k]; return t && t[1] >= 2 && t[0] / t[1] < 0.7 };
+  const tstate = topicState(S.user.id, s);
   if (!tk) {
-    p.innerHTML = `<div class="card"><h2>Pick a topic</h2><p class="muted small">Topics in red need more practice.</p>
-    <div class="chips" id="tp">${topicKeys.map(k => `<button data-k="${esc(k)}">${esc(label(k))}${weak(k) ? ' <span class="w">●</span>' : ''}</button>`).join('')}</div></div>`;
+    p.innerHTML = `<div class="card"><h2>Pick a topic</h2><p class="muted small">⭐ = mastered (100% twice in a row). Red dot = needs more practice.</p>
+    <div class="chips" id="tp">${topicKeys.map(k => `<button data-k="${esc(k)}">${tstate[k] && tstate[k].mastered ? '⭐ ' : ''}${esc(label(k))}${weak(k) ? ' <span class="w">●</span>' : ''}</button>`).join('')}</div></div>`;
     $('#tp').onclick = e => { const b = e.target.closest('button'); if (b) quizView(s, p, b.dataset.k) };
     return;
   }
@@ -216,7 +250,8 @@ function quizView(s, p, topic) {
   const draw = () => {
     if (i >= qs.length) {
       saveAttempt(s.id, 'quiz', score, qs.length, tk, { topics: tops });
-      p.innerHTML = `<div class="card"><div class="big-score">${score}/${qs.length}</div><h2 style="text-align:center">${score === qs.length ? 'Perfect! 🏆' : score >= qs.length * .7 ? 'Great work!' : 'Good try! Practise again.'}</h2>
+      const nowM = tk !== 'all' && (topicState(S.user.id, s)[tk] || {}).mastered;
+      p.innerHTML = `<div class="card"><div class="big-score">${score}/${qs.length}</div><h2 style="text-align:center">${nowM ? '⭐ Topic mastered! 100% twice in a row!' : score === qs.length ? (tk !== 'all' ? 'Perfect! Get 100% once more to master this topic.' : 'Perfect! 🏆') : score >= qs.length * .7 ? 'Great work! Aim for 100%.' : 'Good try! Practise again.'}</h2>
       <div class="row" style="justify-content:center"><button class="btn" id="again">Same topic again</button><button class="btn ghost" id="other">Other topic</button></div></div>`;
       $('#again').onclick = () => quizView(s, p, tk); $('#other').onclick = () => quizView(s, p); return;
     }
@@ -277,19 +312,20 @@ function fillOk(given, ans) {
 function paperView(s, p) {
   const P = s.paper, key = `paper_${S.user.id}_${s.id}`;
   let saved = {}; try { saved = JSON.parse(localStorage.getItem(key) || '{}') } catch (e) { }
-  const ans = saved.ans || {}; const dMarks = saved.d || {};
+  const ans = saved.ans || {}; const dMarks = saved.d || {}; let timer = saved.timer || null;
   const letters = 'ABCD';
   const Aright = r => typeof r[2] === 'string' ? letters.indexOf(r[2].toUpperCase()) : r[2];
   const dTotal = P.D.reduce((x, r) => x + r.m, 0);
   const total = P.A.length + P.TF.length + P.F.length + dTotal;
   p.innerHTML = `<div class="paper card" id="pp"><h2>Practice paper</h2><p class="muted small">${total} marks. Your answers are kept on this phone until you submit.</p>
+  <div class="card" id="tmode" style="margin:8px 0"><b>Exam practice:</b> do it against the clock, like the real exam. <div class="row" style="margin-top:8px">${[30, 45, 60].map(m => `<button class="btn ghost" data-min="${m}">${m} min</button>`).join('')}</div></div>
   ${P.A.length ? `<h3>Section A: choose the right answer</h3><ol>${P.A.map((r, i) => `<li>${r[0]}<div class="mc" data-k="A${i}">${r[1].map((o, j) => `<button data-v="${j}">${letters[j]}. ${o}</button>`).join('')}</div><span class="mark" id="mA${i}"></span></li>`).join('')}</ol>` : ''}
   ${P.TF.length ? `<h3>Section B: True or False</h3><ol>${P.TF.map((r, i) => `<li>${r[0]}<div class="mc" data-k="T${i}"><button data-v="True">True</button><button data-v="False">False</button></div><span class="mark" id="mT${i}"></span></li>`).join('')}</ol>` : ''}
   ${P.F.length ? `<h3>Section C: fill in the gap</h3><ol>${P.F.map((r, i) => `<li>${r[0]}<input data-k="F${i}" autocomplete="off" aria-label="Answer ${i + 1}"><span class="mark" id="mF${i}"></span><div class="key">Answer: ${r[1]}</div></li>`).join('')}</ol>` : ''}
   ${P.D.length ? `<h3>Section D: write your answers</h3><p class="muted small">After you submit, compare with the answer and give yourself marks. A parent can check.</p><ol>${P.D.map((r, i) => `<li>${r.q} <span class="muted small">(${r.m} mark${r.m > 1 ? 's' : ''})</span><textarea data-k="D${i}" rows="3" aria-label="Answer ${i + 1}"></textarea><div class="key">Answer: ${r.a}</div><div class="step" data-d="${i}" hidden><button data-s="-1" aria-label="Less">−</button><b id="dv${i}">0</b>/${r.m}<button data-s="1" aria-label="More">+</button></div></li>`).join('')}</ol>` : ''}
   <div class="sticky-total"><span id="tot">Answered <b id="cnt">0</b></span><button class="btn gold" id="sub">Submit my paper</button></div></div>`;
   const pp = $('#pp');
-  const persist = () => { try { localStorage.setItem(key, JSON.stringify({ ans, d: dMarks })) } catch (e) { } $('#cnt').textContent = Object.values(ans).filter(v => v !== '' && v != null).length };
+  const persist = () => { try { localStorage.setItem(key, JSON.stringify({ ans, d: dMarks, timer })) } catch (e) { } $('#cnt').textContent = Object.values(ans).filter(v => v !== '' && v != null).length };
   pp.querySelectorAll('.mc').forEach(mc => { const v = ans[mc.dataset.k]; if (v != null) [...mc.children].forEach(b => b.classList.toggle('sel', b.dataset.v == v)) });
   pp.querySelectorAll('input,textarea').forEach(el => { el.value = ans[el.dataset.k] || ''; el.oninput = () => { ans[el.dataset.k] = el.value; persist() } });
   pp.onclick = e => {
@@ -299,12 +335,27 @@ function paperView(s, p) {
     if (st) { const i = st.parentNode.dataset.d, r = P.D[i]; dMarks[i] = Math.max(0, Math.min(r.m, (dMarks[i] || 0) + Number(st.dataset.s))); $('#dv' + i).textContent = dMarks[i]; persist(); tally() }
   };
   persist();
+  let tick = null;
+  const runClock = () => {
+    const tm = $('#tmode'); if (!timer) return;
+    tm.innerHTML = `<b>Timed paper:</b> <span class="timer-chip" id="clock"></span> <span class="muted small">It marks itself when time runs out.</span>`;
+    const step = () => {
+      if (!document.body.contains(pp)) return clearInterval(tick);
+      const left = timer.start + timer.mins * 60000 - Date.now(), el = $('#clock');
+      if (el) el.textContent = left > 0 ? `${Math.floor(left / 60000)}:${String(Math.floor(left / 1000) % 60).padStart(2, '0')} left` : "Time's up";
+      if (left <= 0) { clearInterval(tick); if (!pp.classList.contains('done')) { $('#sub').click(); modal(`<h2>Time's up! ⏰</h2><p>Your paper has been marked. Check Section D and save your score.</p><button class="btn" id="mok2">OK</button>`, m => $('#mok2', m).onclick = () => $('#modal').hidden = true) } }
+    };
+    step(); tick = setInterval(step, 1000);
+  };
+  $('#tmode').onclick = e => { const b = e.target.closest('button[data-min]'); if (!b || timer) return; timer = { start: Date.now(), mins: Number(b.dataset.min) }; persist(); runClock(); window.scrollTo(0, 0) };
+  if (timer) runClock();
   let auto = 0;
   function tally() { const d = Object.values(dMarks).reduce((x, v) => x + v, 0); $('#tot').innerHTML = `Score <b>${auto + d}</b> / ${total}`; return auto + d }
   $('#sub').onclick = () => {
     if (pp.classList.contains('done')) {
       const sc = tally();
-      saveAttempt(s.id, 'paper', sc, total, null, { auto, d: dMarks });
+      saveAttempt(s.id, 'paper', sc, total, timer ? 'timed' : null, { auto, d: dMarks, timed: timer ? { mins: timer.mins, used: Math.round((Math.min(Date.now(), timer.start + timer.mins * 60000) - timer.start) / 60000) } : null });
+      clearInterval(tick);
       try { localStorage.removeItem(key) } catch (e) { }
       modal(`<div class="big-score">${sc}/${total}</div><h2>${pct(sc, total)}%</h2><p>Your score is saved.</p><button class="btn" id="mok">Done</button>`, m => $('#mok', m).onclick = () => { $('#modal').hidden = true; openSubject(s.id, 'paper') });
       return;
@@ -327,14 +378,21 @@ function parentView() {
   const kids = S.people.filter(p => p.role === 'pupil');
   const subName = id => id === 'games' ? 'Games (mix)' : (S.subjects.find(s => s.id === id) || {}).title || id;
   const act = { quiz: 'Quiz', cards: 'Flashcards', sort: 'Sort it', paper: 'Practice paper', 'game-cpu': 'Quiz race', duel: 'Duel' };
-  app.innerHTML = `<h1>Parent view</h1><p class="muted">How each child is doing. Bars show their recent average.</p>` + kids.map(k => {
-    const subs = S.subjects.filter(s => s.class_level === k.class_level);
+  app.innerHTML = `<h1>Parent view</h1><p class="muted">Each subject shows the Term 1 report score, the recent average in the app, and the 100% target (the end of each bar). Subjects are listed with the lowest report score first.</p>` + kids.map(k => {
+    const rs = id => { const r = reportFor(k.id, id); return r ? Number(r.total) : 101 };
+    const subs = S.subjects.filter(s => s.class_level === k.class_level).sort((a, b) => rs(a.id) - rs(b.id));
     const mine = S.attempts.filter(a => a.user_id === k.id);
     const week = mine.filter(a => Date.now() - new Date(a.created_at) < 7 * 864e5).length;
     const saveS = S.profile; S.profile = k; const rec = recommend(k.id); S.profile = saveS;
     return `<section class="card"><h2>${esc(k.avatar || '')} ${esc(k.display_name)} <span class="muted small">(${esc(k.class_level)})</span></h2>
-    <p>${week} activities this week. ${rec ? `Suggested next: <b>${esc(rec.s.title)}</b>. ${esc(rec.why)}` : ''}</p>
-    ${subs.map(s => { const st = stats(k.id, s.id), m = st.mastery, wt = weakTopic(s, st); return `<div style="margin:10px 0"><div class="row" style="justify-content:space-between"><b>${esc(s.title)}</b><span class="muted small">${st.count ? `${Math.round(m * 100)}% · ${st.count} tries · last ${st.days === 0 ? 'today' : st.days + 'd ago'}` : 'not started'}</span></div><div class="bar"><i class="${barClass(m)}" style="width:${m == null ? 0 : Math.round(m * 100)}%"></i></div>${wt ? `<div class="small" style="color:var(--red)">Weak topic: ${esc(s.topics[wt.k])} (${Math.round(wt.acc * 100)}%)</div>` : ''}</div>` }).join('')}
+    <p>${week} activities this week · 🔥 ${streak(k.id)}-day streak · today ${todayCount(k.id)} of ${k.daily_target || 1} done. ${rec ? `Suggested next: <b>${esc(rec.s.title)}</b>. ${esc(rec.why)}` : ''}</p>
+    ${subs.map(s => { const st = stats(k.id, s.id), m = st.mastery, wt = weakTopic(s, st), rp = reportFor(k.id, s.id), ts = topicState(k.id, s), tk = Object.keys(ts), todo = tk.filter(x => !ts[x].mastered), app = m == null ? null : Math.round(m * 100);
+      return `<div class="prow"><div class="row" style="justify-content:space-between"><b>${esc(s.title)}</b><span class="muted small">${st.count ? `${st.count} tries · last ${st.days === 0 ? 'today' : st.days + 'd ago'}` : 'not started in the app'}</span></div>
+      <div class="cmp"><span>Report</span><div class="bar t100"><i class="rep" style="width:${rp ? Number(rp.total) : 0}%"></i></div><b>${rp ? Number(rp.total) + '%' : '–'}</b></div>
+      <div class="cmp"><span>App now</span><div class="bar t100"><i class="${barClass(m)}" style="width:${app || 0}%"></i></div><b>${app == null ? '–' : app + '%'}</b></div>
+      ${rp ? `<div class="small muted">Class ${Number(rp.class_score)}/50 · Exam ${Number(rp.exam_score)}/50 · ${esc(rp.position || '')} · target 100%</div>` : ''}
+      <div class="small">⭐ ${tk.length - todo.length}/${tk.length} topics mastered${todo.length && todo.length <= 6 ? ': still to do: ' + todo.map(x => esc(s.topics[x])).join(', ') : ''}</div>
+      ${wt ? `<div class="small" style="color:var(--red)">Weak topic: ${esc(s.topics[wt.k])} (${Math.round(wt.acc * 100)}%)</div>` : ''}</div>` }).join('')}
     <h3>Recent activity</h3>${mine.length ? `<div class="scroll"><table class="t"><tr><th>When</th><th>Subject</th><th>Activity</th><th>Score</th></tr>${mine.slice(0, 12).map(a => `<tr><td>${new Date(a.created_at).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}</td><td>${esc(subName(a.subject_id))}</td><td>${esc(act[a.activity] || a.activity)}</td><td>${esc(a.score)}/${esc(a.total)}</td></tr>`).join('')}</table></div>` : '<p class="muted">Nothing yet.</p>'}
     </section>`;
   }).join('') + `<section class="card"><h2>Subjects in the app</h2>${S.subjects.map(s => `<div class="row" style="justify-content:space-between"><span>${esc(s.title)} <span class="muted small">${esc(s.class_level)} · ${esc(s.term)}</span></span><button class="btn ghost" data-id="${esc(s.id)}">Open</button></div>`).join('')}</section>`;

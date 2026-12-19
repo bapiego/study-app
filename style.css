@@ -109,3 +109,10 @@ table.t td,table.t th{border-bottom:1px solid var(--line);padding:8px 6px;text-a
 .car{position:absolute;left:0;top:50%;transform:translateY(-50%) scaleX(-1);font-size:34px;line-height:1;transition:left .8s cubic-bezier(.2,.8,.2,1)}
 .tag{position:absolute;right:0;top:50%;transform:translateY(-50%);color:#fff;font-size:12px;font-weight:800;opacity:.7}
 .flag{position:absolute;right:8px;top:50%;transform:translateY(-50%);font-size:30px}
+.goal{background:var(--card);border:2px solid var(--line);border-radius:var(--r);padding:12px 14px;margin:6px 0 12px;display:grid;gap:6px}
+.prow{margin:14px 0;padding-bottom:10px;border-bottom:1px solid var(--line)}
+.cmp{display:grid;grid-template-columns:64px minmax(0,1fr) 46px;gap:8px;align-items:center;font-size:14px;margin:4px 0}
+.cmp b{text-align:right}
+.bar.t100{border-right:3px solid var(--green)}
+.bar i.rep{background:#1d6fb8}
+.timer-chip{background:var(--red);color:#fff;border-radius:999px;padding:4px 10px;font-weight:800}
