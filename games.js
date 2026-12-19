@@ -23,7 +23,7 @@
 
   function board(me, them) {
     return `<div class="vs"><div class="p" id="pMe"><div class="av">${esc(me.av)}</div>${esc(me.name)}<b id="sMe">0</b></div><div><b>VS</b></div><div class="p" id="pThem"><div class="av">${esc(them.av)}</div>${esc(them.name)}<b id="sThem">0</b></div></div>
-    <div class="track" aria-hidden="true"><div class="lane me"><span class="car" id="carMe">🏎️</span><span class="tag">${esc(me.name)}</span></div><div class="lane them"><span class="car" id="carThem">🚙</span><span class="tag">${esc(them.name)}</span></div><div class="flag">🏁</div></div>`;
+    <div class="track" aria-hidden="true"><div class="lane me"><span class="car" id="carMe">${esc((me.car) || S.profile.car || '🏎️')}</span><span class="tag">${esc(me.name)}</span></div><div class="lane them"><span class="car" id="carThem">${esc(them.car || '🚙')}</span><span class="tag">${esc(them.name)}</span></div><div class="flag">🏁</div></div>`;
   }
   // Cars move by points: about 150 points a round gets you to the finish in 10 rounds.
   function setScores(me, them) {
@@ -71,7 +71,7 @@
     const draw = () => {
       if (i >= rounds.length) return cpuEnd();
       const q = rounds[i];
-      app.innerHTML = board({ av: S.profile.avatar || '🙂', name: 'You' }, { av: '🤖', name: 'Kofi' }) + questionHtml(q, i);
+      app.innerHTML = board({ av: S.profile.avatar || '🙂', name: 'You' }, { av: '🤖', name: 'Kofi', car: '🚙' }) + questionHtml(q, i);
       setScores(me, bot);
       const botMs = (L.min + Math.random() * (L.max - L.min)) * 1000, botOk = Math.random() < L.acc;
       let myDone = false, botDone = false, myMs = 0, myOk = false;
@@ -102,7 +102,7 @@
     function cpuEnd() {
       const won = me > bot, subj = subjectId || 'mix';
       saveAttempt(subjectId || 'games', 'game-cpu', right, rounds.length, null, { level, me, bot, won, mix: !subjectId });
-      app.innerHTML = board({ av: S.profile.avatar || '🙂', name: 'You' }, { av: '🤖', name: 'Kofi' }) + `<div class="card" style="text-align:center"><h1>${won ? 'You win! 🏆' : me === bot ? "It's a draw!" : 'Kofi wins this time'}</h1><p>${right} of ${rounds.length} right.</p>
+      app.innerHTML = board({ av: S.profile.avatar || '🙂', name: 'You' }, { av: '🤖', name: 'Kofi', car: '🚙' }) + `<div class="card" style="text-align:center"><h1>${won ? 'You win! 🏆' : me === bot ? "It's a draw!" : 'Kofi wins this time'}</h1><p>${right} of ${rounds.length} right.</p>
       <div class="row" style="justify-content:center"><button class="btn" id="again">Play again</button><button class="btn ghost" id="home">Home</button></div></div>`;
       setScores(me, bot);
       $('#again').onclick = () => cpuGame(subjectId, level); $('#home').onclick = home;
@@ -128,7 +128,7 @@
     duel.lobby = ch;
   };
   window.leaveLobby = () => { if (duel.lobby) { sb.removeChannel(duel.lobby); duel.lobby = null } window.stopGame() };
-  const meInfo = () => ({ id: S.user.id, name: S.profile.display_name, av: S.profile.avatar || '🙂' });
+  const meInfo = () => ({ id: S.user.id, name: S.profile.display_name, av: S.profile.avatar || '🙂', car: S.profile.car || '🏎️' });
 
   window.duelLobby = () => {
     window.stopGame(); window.joinLobby();

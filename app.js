@@ -51,12 +51,12 @@ async function loadAll() {
   const uid = S.user.id;
   const [p, ppl, subs] = await Promise.all([
     sb.from('profiles').select('*').eq('id', uid).single(),
-    sb.from('profiles').select('id,display_name,class_level,role,avatar,daily_target'),
+    sb.from('profiles').select('id,display_name,class_level,role,avatar,daily_target,car'),
     sb.from('subjects').select('id,title,class_level,term,sort_order,data,updated_at').order('sort_order')
   ]);
   if (p.error) throw p.error;
-  const rep = await sb.from('report_scores').select('*');
-  S.reports = rep.data || [];
+  const [rep, pur, prz] = await Promise.all([sb.from('report_scores').select('*'), sb.from('purchases').select('*'), sb.from('prizes').select('*')]);
+  S.reports = rep.data || []; S.purchases = pur.data || []; S.prizes = prz.data || [];
   S.profile = p.data; S.people = ppl.data || [];
   const rows = subs.data || [];
   let n = 0; const prog = () => { const el = $('.loading'); if (el) el.textContent = `Loading your subjects… ${n}/${rows.length}` };
@@ -77,7 +77,7 @@ window.saveAttempt = saveAttempt;
 
 /* ---------- performance & recommendation ---------- */
 function stats(userId, subjectId) {
-  const list = S.attempts.filter(a => a.user_id === userId && a.subject_id === subjectId && a.total > 0);
+  const list = S.attempts.filter(a => a.user_id === userId && a.subject_id === subjectId && a.total > 0 && !String(a.activity).startsWith('mini-'));
   const recent = list.slice(0, 8);
   const s = recent.reduce((x, a) => x + Number(a.score), 0), t = recent.reduce((x, a) => x + Number(a.total), 0);
   const last = list[0] ? new Date(list[0].created_at) : null;
@@ -145,6 +145,7 @@ function streak(userId) {
   while (days.has(d.toDateString())) { n++; d.setDate(d.getDate() - 1) }
   return n;
 }
+window.streakOf = streak;
 function mySubjects() { return S.subjects.filter(s => s.class_level === S.profile.class_level) }
 window.mySubjects = mySubjects;
 const barClass = m => m == null ? '' : m < 0.5 ? 'low' : m < 0.75 ? 'mid' : '';
@@ -154,6 +155,7 @@ function drawWho() {
   $('#who').innerHTML = `<span>${esc(S.profile.avatar || '')} ${esc(S.profile.display_name)}</span><button id="out">Switch</button>`;
   $('#out').onclick = async () => { window.leaveLobby && window.leaveLobby(); await sb.auth.signOut(); S.user = null; showLogin() };
 }
+window.drawWho = drawWho;
 $('#homeBtn').onclick = () => { if (S.profile) home() };
 
 /* ---------- home ---------- */
@@ -165,6 +167,7 @@ function home() {
   const today = todayCount(S.user.id), goal = S.profile.daily_target || 1, stk = streak(S.user.id);
   app.innerHTML = `
   <h1>Hello, ${esc(S.profile.display_name)}!</h1>
+  ${window.rewardStrip ? window.rewardStrip() : ''}
   <div class="goal"><div><b>Today's goal:</b> ${Math.min(today, goal)} of ${goal} done ${today >= goal ? '✅' : ''}</div><div class="bar"><i style="width:${Math.min(100, Math.round(100 * today / goal))}%"></i></div><div class="small muted">${stk ? `🔥 ${stk}-day streak` : 'Start a streak today!'} · A topic gets a ⭐ when you score 100% twice in a row.</div></div>
   ${rec ? `<section class="pick"><span class="lab">Today's pick for you</span><h2>${esc(rec.s.title)}</h2><p style="margin:0">${esc(rec.why)}</p>
     <button class="btn" id="goPick">${rec.timed ? 'Start a timed paper' : rec.topic ? 'Start quiz' : 'Start now'}</button></section>` : ''}
@@ -172,33 +175,69 @@ function home() {
   ${subs.length ? `<div class="grid" id="subs">${subs.map(s => { const st = stats(S.user.id, s.id); const m = st.mastery; const ts = topicState(S.user.id, s), tk = Object.keys(ts), ms = tk.filter(k => ts[k].mastered).length; return `<button class="subj" data-id="${esc(s.id)}"><b>${esc(s.title)}</b><span class="muted small">${st.count ? `${Math.round(m * 100)}% recently` : 'Not started'}${tk.length ? ` · ⭐ ${ms}/${tk.length} topics` : ''}</span><div class="bar"><i class="${barClass(m)}" style="width:${m == null ? 0 : Math.round(m * 100)}%"></i></div></button>` }).join('')}</div>` : '<p class="muted">No subjects yet. Ask your parent to add some.</p>'}
   <h2 style="margin-top:22px">Games</h2>
   <div class="games">
+    <button class="game xmas" id="gMini"><b>🎄 Christmas mini-games</b><span>Sleigh Sums, Light the Tree, Snowballs, Memory Match and the Holiday Calendar.</span></button>
     <button class="game" id="gCpu"><b>Quiz race</b><span>Beat Kofi the Robot. Fastest right answer wins.</span></button>
     <button class="game duel" id="gDuel"><b>Challenge a friend</b><span id="onlineTxt">Play head-to-head, phone vs phone.</span></button>
   </div>`;
   if (rec) $('#goPick').onclick = () => rec.timed ? openSubject(rec.s.id, 'paper') : openSubject(rec.s.id, rec.topic ? 'quiz' : null, rec.topic || null);
   const sg = $('#subs'); if (sg) sg.onclick = e => { const b = e.target.closest('.subj'); if (b) openSubject(b.dataset.id) };
   $('#gCpu').onclick = () => window.cpuSetup();
+  $('#gMini').onclick = () => window.miniHub();
+  window.bindRewardStrip && window.bindRewardStrip();
   $('#gDuel').onclick = () => window.duelLobby();
   window.joinLobby && window.joinLobby();
 }
 window.home = home;
 
 /* ---------- subject ---------- */
-const TABS = [['notes', 'Notes'], ['cards', 'Flashcards'], ['quiz', 'Quiz'], ['sort', 'Sort it!'], ['paper', 'Practice paper']];
+const TABS = [['notes', 'Notes'], ['cards', 'Flashcards'], ['quiz', 'Quiz'], ['sort', 'Sort it!'], ['paper', 'Practice paper'], ['watch', 'Watch & learn']];
 function openSubject(id, tab, topic) {
   app.onclick = null;
   const s = S.subjects.find(x => x.id === id); if (!s) return home();
   const st = stats(S.user.id, s.id);
-  const avail = TABS.filter(([k]) => k === 'notes' ? s.notes : k === 'cards' ? s.cards.length : k === 'quiz' ? s.quiz.length : k === 'sort' ? Object.keys(s.sort).length : (s.paper.A.length + s.paper.TF.length + s.paper.F.length + s.paper.D.length));
+  const avail = TABS.filter(([k]) => k === 'notes' ? s.notes : k === 'cards' ? s.cards.length : k === 'quiz' ? s.quiz.length : k === 'watch' ? true : k === 'sort' ? Object.keys(s.sort).length : (s.paper.A.length + s.paper.TF.length + s.paper.F.length + s.paper.D.length));
   tab = tab || (st.count ? 'quiz' : 'notes');
   app.innerHTML = `<button class="btn ghost" id="back">⬅ My subjects</button><h1>${esc(s.title)}</h1>
   <nav class="tabs" id="tabs">${avail.map(([k, n]) => `<button data-k="${k}" class="${k === tab ? 'on' : ''}">${n}</button>`).join('')}</nav><div id="pane"></div>`;
   $('#back').onclick = home;
   $('#tabs').onclick = e => { const b = e.target.closest('button'); if (!b) return;[...$('#tabs').children].forEach(x => x.classList.toggle('on', x === b)); show(b.dataset.k) };
-  function show(k, t) { const p = $('#pane'); ({ notes: notesView, cards: cardsView, quiz: quizView, sort: sortView, paper: paperView })[k](s, p, t); window.scrollTo(0, 0) }
+  function show(k, t) { const p = $('#pane'); ({ notes: notesView, cards: cardsView, quiz: quizView, sort: sortView, paper: paperView, watch: watchView })[k](s, p, t); window.scrollTo(0, 0) }
   show(tab, topic);
 }
 window.openSubject = openSubject;
+
+/* ---------- watch & learn ---------- */
+// Search links only (no fixed video ids), so nothing goes stale. Khan Academy for Maths, Science and Computing.
+const WATCH = {
+  science: [['🧪', 'experiment for kids'], ['🔎', 'explained for kids']],
+  maths: [['✏️', 'for kids explained'], ['🧮', 'real life examples for kids']],
+  english: [['📖', 'for kids lesson'], ['🎵', 'song for kids']],
+  history: [['🇬🇭', 'Ghana history for kids'], ['🎭', 'Ghana documentary for children']],
+  rme: [['🙏', 'Ghana for kids'], ['📖', 'story for kids']],
+  'creative-arts': [['🥁', 'Ghana cultural performance'], ['🎨', 'for kids how to']],
+  ict: [['💻', 'for kids'], ['🖱️', 'computer basics for kids']],
+  computing: [['💻', 'for kids'], ['🖱️', 'computer basics for kids']],
+  french: [['🇫🇷', 'French for kids'], ['🎵', 'French song for kids']]
+};
+const KHAN = ['maths', 'science', 'computing', 'ict'];
+function watchTopics(s) {
+  let t = Object.values(s.topics || {}).filter(x => typeof x === 'string');
+  if (!t.length && s.notes) { const d = document.createElement('div'); d.innerHTML = s.notes; t = [...d.querySelectorAll('h2,h3')].map(h => h.textContent.trim()).filter(x => x && x.length < 60) }
+  return [...new Set(t)].slice(0, 14);
+}
+function watchView(s, p) {
+  const kind = Object.keys(WATCH).find(k => s.id.startsWith(k)) || 'english';
+  const base = s.title.replace(/\(.*?\)|B\d|Basic \d/gi, '').trim();
+  const lvl = s.class_level === 'B3' ? 'grade 3' : 'grade 5';
+  const yt = q => 'https://www.youtube.com/results?search_query=' + encodeURIComponent(q);
+  const ka = q => 'https://www.khanacademy.org/search?page_search_query=' + encodeURIComponent(q);
+  const topics = watchTopics(s);
+  p.innerHTML = `<div class="card" style="background:var(--gold2)"><b>👀 Watch with a grown-up.</b> These links search YouTube${KHAN.includes(kind) ? ' and Khan Academy' : ''} for short lessons, experiments and real-life demonstrations. Pick a video from a trusted channel, and ask your parent before watching.</div>
+  ${(topics.length ? topics : [base]).map(t => `<div class="card"><h3>${esc(t)}</h3><div class="watch">
+    ${WATCH[kind].map(([i, suf]) => `<a class="w" target="_blank" rel="noopener" href="${yt(`${t} ${suf}`)}"><span>${i}</span><div>YouTube: ${esc(t)} <small>${esc(suf)}</small></div></a>`).join('')}
+    ${KHAN.includes(kind) ? `<a class="w" target="_blank" rel="noopener" href="${ka(t)}"><span>🎓</span><div>Khan Academy: ${esc(t)} <small>free lessons and practice (${lvl})</small></div></a>` : ''}
+  </div></div>`).join('')}`;
+}
 
 function notesView(s, p) {
   p.innerHTML = '<div id="nhost"></div>';
@@ -377,7 +416,7 @@ function paperView(s, p) {
 function parentView() {
   const kids = S.people.filter(p => p.role === 'pupil');
   const subName = id => id === 'games' ? 'Games (mix)' : (S.subjects.find(s => s.id === id) || {}).title || id;
-  const act = { quiz: 'Quiz', cards: 'Flashcards', sort: 'Sort it', paper: 'Practice paper', 'game-cpu': 'Quiz race', duel: 'Duel' };
+  const act = { quiz: 'Quiz', cards: 'Flashcards', sort: 'Sort it', paper: 'Practice paper', 'game-cpu': 'Quiz race', duel: 'Duel', 'mini-sleigh': 'Sleigh Sums', 'mini-tree': 'Light the Tree', 'mini-snow': 'Snowball Number Line', 'mini-memory': 'Memory Match', 'mini-calendar': 'Holiday Calendar' };
   app.innerHTML = `<h1>Parent view</h1><p class="muted">Each subject shows the Term 1 report score, the recent average in the app, and the 100% target (the end of each bar). Subjects are listed with the lowest report score first.</p>` + kids.map(k => {
     const rs = id => { const r = reportFor(k.id, id); return r ? Number(r.total) : 101 };
     const subs = S.subjects.filter(s => s.class_level === k.class_level).sort((a, b) => rs(a.id) - rs(b.id));
@@ -393,10 +432,12 @@ function parentView() {
       ${rp ? `<div class="small muted">Class ${Number(rp.class_score)}/50 · Exam ${Number(rp.exam_score)}/50 · ${esc(rp.position || '')} · target 100%</div>` : ''}
       <div class="small">⭐ ${tk.length - todo.length}/${tk.length} topics mastered${todo.length && todo.length <= 6 ? ': still to do: ' + todo.map(x => esc(s.topics[x])).join(', ') : ''}</div>
       ${wt ? `<div class="small" style="color:var(--red)">Weak topic: ${esc(s.topics[wt.k])} (${Math.round(wt.acc * 100)}%)</div>` : ''}</div>` }).join('')}
+    ${window.parentRewards ? window.parentRewards(k) : ''}
     <h3>Recent activity</h3>${mine.length ? `<div class="scroll"><table class="t"><tr><th>When</th><th>Subject</th><th>Activity</th><th>Score</th></tr>${mine.slice(0, 12).map(a => `<tr><td>${new Date(a.created_at).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}</td><td>${esc(subName(a.subject_id))}</td><td>${esc(act[a.activity] || a.activity)}</td><td>${esc(a.score)}/${esc(a.total)}</td></tr>`).join('')}</table></div>` : '<p class="muted">Nothing yet.</p>'}
     </section>`;
   }).join('') + `<section class="card"><h2>Subjects in the app</h2>${S.subjects.map(s => `<div class="row" style="justify-content:space-between"><span>${esc(s.title)} <span class="muted small">${esc(s.class_level)} · ${esc(s.term)}</span></span><button class="btn ghost" data-id="${esc(s.id)}">Open</button></div>`).join('')}</section>`;
   app.onclick = e => { const b = e.target.closest('button[data-id]'); if (b && S.profile.role === 'parent') openSubject(b.dataset.id) };
+  window.bindParentRewards && window.bindParentRewards();
 }
 
 /* ---------- start ---------- */
