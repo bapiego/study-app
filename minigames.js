@@ -60,6 +60,8 @@
       round: ['Rounding', () => { const u = pick([10, 100, 1000]), n = R(1000, 99999); return [`Round ${fmt(n)} to the nearest ${fmt(u)}`, Math.round(n / u) * u] }],
       place: ['Place value', () => { for (;;) { const n = R(100000, 999999), t = String(n), i = R(1, 5), d = t[5 - i]; if (d !== '0' && t.split(d).length === 2) return [`Value of ${d} in ${fmt(n)}`, +d * 10 ** i] } }],
       mental: ['Mental maths (× 5, × 9, doubles)', () => { const t = R(0, 2); if (t === 0) { const a = R(12, 60); return [`${a} × 5`, a * 5] } if (t === 1) { const a = R(3, 12); return [`${a} × 9`, a * 9] } const a = R(13, 99); return [`Double ${a}`, a * 2] }],
+      frac: ['Fraction of a number', () => { const d = [2, 3, 4, 5, 8][R(0, 4)], n = R(1, d - 1), k = R(2, 12); return [`${n}/${d} of ${d * k}`, n * k] }],
+      pct: ['Percent of a number', () => { const p = [10, 20, 25, 50, 75][R(0, 4)], q = [20, 40, 60, 80, 100, 120, 200][R(0, 6)]; return [`${p}% of ${q}`, p * q / 100] }],
       int: ['Integers', () => { const a = R(-9, 9), b = R(-9, 9); return b < 0 ? [`${fmt(a)} – ${fmt(-b)}`.replace('– –', '+ '), a + b] : [`${fmt(a)} + ${b}`, a + b] }],
     }
   };
